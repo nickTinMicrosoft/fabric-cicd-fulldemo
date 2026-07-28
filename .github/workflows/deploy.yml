@@ -1,13 +1,20 @@
 name: Deploy to Fabric Production
 
-# Deploys the contents of workspace/ to the Production Fabric workspace using
-# fabric-cicd. Git is the source of truth:
-#   - a normal change pushed to main  -> Prod is updated
-#   - a `git revert` pushed to main   -> Prod is rolled back to the prior state
-# You can also trigger it manually (Run workflow) for controlled demo timing.
+# Git is the source of truth. This one workflow handles BOTH demo paths — the
+# branch you push decides which one runs; there is no "flip":
+#   - pull_request -> main : runs deploy.py --dry-run (validate only, no changes)
+#   - push/merge  -> main  : runs the real deploy to Production
+#   - a `git revert` (or PR revert) pushed to main : rolls Prod back
+#   - workflow_dispatch    : manual real deploy for controlled demo timing
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "workspace/**"
+      - "deploy.py"
+      - "parameter.yml"
+  pull_request:
     branches: [main]
     paths:
       - "workspace/**"
@@ -23,7 +30,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs ONLY on pull requests: proves the change is valid and shows what the
+  # merge would deploy, without touching Production. This is the PR gate.
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate (dry run) — no changes to Production
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          PROD_WORKSPACE_ID: ${{ vars.PROD_WORKSPACE_ID }}
+        run: python deploy.py --dry-run
+
+  # Runs on merge/push to main (and manual dispatch): the real deployment.
   deploy:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

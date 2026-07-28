@@ -117,37 +117,86 @@ You are now ready to demo. ✅
 
 ## Live demo runbook (talk-track)
 
-1. **Show Dev** — open `nb_demo` in `Demo-Dev` (prints `VERSION 1`).
-2. **Change in Dev** — edit to `VERSION 2`. In **Source control**, **Commit** →
-   push to GitHub.
-3. **Deploy to Prod** — the push to `main` auto-triggers the Action (or **Run
-   workflow** manually). Show the logs → open `Demo-Prod` → `nb_demo` now prints
-   `VERSION 2`.
-4. **Roll back Prod** — in GitHub, revert the commit:
+The **same** `deploy.yml` drives both acts. There is **no "flip"** — the branch
+you commit to decides the path. `push → main` deploys; `pull_request → main`
+runs a dry-run gate; merging a PR is a push to `main`, so it deploys.
+
+### Tonight-prep (do NOT do these live)
+1. **Confirm dual-trigger workflow** is on `main` (this repo's `deploy.yml`).
+2. **Create the `dev` branch** *after* any Act 1 changes so it starts in sync:
    ```bash
+   git checkout main && git pull
+   git checkout -b dev && git push -u origin dev
+   ```
+3. **(For Act 2) Reconnect the Dev workspace to `dev`** — Fabric portal →
+   `Demo-Dev` → Workspace settings → Git integration → disconnect from `main`,
+   reconnect to the **`dev`** branch, folder `/workspace`, then **Update all** to
+   sync. Verify `nb_demo` shows. *(Fabric commits push to whatever branch the
+   workspace is connected to — so it must be `dev`, not the protected `main`.)*
+4. **(Optional, to enforce PR-only) Branch protection on `main`** — repo →
+   Settings → Branches → add rule for `main` → **Require a pull request before
+   merging**, and check **Do not allow bypassing the above settings** so an admin
+   can't accidentally push straight to `main` and undercut the story.
+
+### Act 1 — Direct commit to `main` (fast, ungated)
+1. **Show Dev** — open `nb_demo` in `Demo-Dev` (prints `VERSION 1`).
+2. **Change in Dev** — edit to `VERSION 2`. **Source control → Commit** → pushes
+   to `main`.
+3. **Deploy to Prod** — the push to `main` auto-triggers the `deploy` job. Show
+   the logs → open `Demo-Prod` → `nb_demo` now prints `VERSION 2`.
+4. **Roll back (direct)** — revert the commit on `main`:
+   ```bash
+   git checkout main && git pull
    git revert HEAD --no-edit
    git push
    ```
-   The revert push re-triggers the Action → Prod redeploys the prior state.
-5. **Verify rollback** — open `nb_demo` in `Demo-Prod` → **`VERSION 1` is back**.
-6. **Fix again in Dev** — edit to `VERSION 3`, commit/push from Dev → Action
-   deploys → `Demo-Prod` shows `VERSION 3`.
-7. **(Extensibility)** — add a Data Pipeline or Lakehouse in Dev and commit. The
-   same Action deploys it and can roll it back with **no code change** (those
-   types are already in `item_type_in_scope`).
+   The revert push re-triggers `deploy` → Prod redeploys the prior state.
+5. **Verify** — `Demo-Prod` → `nb_demo` shows **`VERSION 1`** again. In `Demo-Dev`
+   Source control you'll see an incoming **Update** — click **Update all** to
+   resync Dev.
+
+### Act 2 — Branch + Pull Request (gated release + whole-PR rollback)
+1. **Branch for the release** — work happens on `dev`, not `main`:
+   ```bash
+   git checkout dev && git pull
+   ```
+   (Or make the change in the **GitHub UI on `dev`** if you'd rather keep Fabric
+   out of this act.)
+2. **Change in Dev** — edit `nb_demo` to `VERSION 3`. **Commit** → pushes to
+   **`dev`**. Point out: **nothing deploys** — `dev` isn't a deploy trigger.
+3. **Open the PR** `dev → main`. The **`validate` job runs a dry-run** on the PR
+   (auth + item discovery) — **no Prod changes**. This is the gate/review point.
+4. **Merge the PR** (use **Squash and merge** so the whole release is one commit
+   and is trivially revertable). The merge is a push to `main` → `deploy` runs →
+   `Demo-Prod` shows **`VERSION 3`**.
+5. **Roll back the release (whole PR)** — on the **merged PR page** click
+   **Revert**, which opens a revert PR; merge it. That one revert redeploys the
+   entire batch's prior state → `Demo-Prod` back to **`VERSION 2`**. *(No PR/CLI:
+   `git checkout main && git pull && git revert -m 1 <merge_sha> --no-edit && git
+   push`.)*
+6. **Resync Dev** — in `Demo-Dev` Source control, **Update all** to pull the
+   revert back into the workspace.
+
+### Extensibility
+Add a Data Pipeline or Lakehouse in Dev and commit — the same Action deploys and
+rolls it back with **no code change** (those types are already in
+`item_type_in_scope`).
 
 ---
 
 ## Rollback mechanics
 
-| Method | Command | When to use |
+| Method | Command / action | When to use |
 |---|---|---|
-| **Revert (recommended)** | `git revert <sha> && git push` | Clean history, safe on shared repos. Primary demo path. |
+| **Revert a direct commit** | `git revert <sha> && git push` | Act 1 rollback. Clean history, safe on shared repos. |
+| **Revert a whole PR (batch)** | Merged PR page → **Revert** (or `git revert -m 1 <merge_sha>`) | Act 2 rollback. Undoes an entire squashed/merged release in one step. |
 | Reset + force-push | `git reset --hard <sha> && git push --force` | Simpler diff, but rewrites history — solo repos only. |
 | Manual dispatch on old ref | Actions → Run workflow → pick a previous commit | Redeploy a known-good commit without changing `main`. |
 
 `deploy.py` calls `unpublish_all_orphan_items`, so items **removed** by a revert
-are also removed from Prod — a true rollback, not just an overwrite.
+are also removed from Prod — a true rollback, not just an overwrite. **Squash-merging**
+each release keeps a batch = one commit, so the PR **Revert** button rolls back
+the whole release atomically.
 
 ---
 
