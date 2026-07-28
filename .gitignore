@@ -17,3 +17,7 @@ Thumbs.db
 adminOptions.png
 alreadyOn.png
 *.local.png
+
+# Local secrets / scratch tokens (never commit)
+token_ignoreme.txt
+*ignoreme*
