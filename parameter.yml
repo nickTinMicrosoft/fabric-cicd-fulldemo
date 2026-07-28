@@ -1,0 +1,23 @@
+# parameter.yml
+#
+# Environment-specific value replacement for fabric-cicd. This is a PLACEHOLDER
+# for the notebook-only demo (no cross-workspace IDs to swap yet).
+#
+# When you add artifacts that reference workspace-bound resources (e.g. a
+# Notebook attached to a Lakehouse, or a Data Pipeline referencing a connection),
+# use find_replace to swap the Dev value for the Prod value at deploy time.
+#
+# The deploy runs with environment="Prod" (see deploy.py), so only entries whose
+# replace_value has a matching "Prod:" key are applied.
+#
+# Example (uncomment and fill in real GUIDs once you add a Lakehouse):
+#
+# find_replace:
+#   - find_value: "00000000-0000-0000-0000-000000000000"   # Dev Lakehouse ID
+#     replace_value:
+#       Prod: "11111111-1111-1111-1111-111111111111"        # Prod Lakehouse ID
+#     item_type: "Notebook"
+#
+# See: https://microsoft.github.io/fabric-cicd/latest/how_to/parameterization/
+
+find_replace: []

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_demo",
+    "description": "Demo notebook for the Fabric CI/CD full demo (change, deploy, roll back)."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "d4ebbf0a-d0a3-403e-a679-8d9eabca3ceb"
+  }
+}
