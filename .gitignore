@@ -21,3 +21,6 @@ alreadyOn.png
 # Local secrets / scratch tokens (never commit)
 token_ignoreme.txt
 *ignoreme*
+
+# Slide deck (local presentation artifact, not part of the demo code)
+*.pptx
