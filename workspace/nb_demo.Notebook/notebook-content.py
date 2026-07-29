@@ -18,7 +18,7 @@
 
 # CELL ********************
 
-DEMO_VERSION = "VERSION 2"
+DEMO_VERSION = "VERSION 3 doing this live"
 print(f"Hello from nb_demo -> {DEMO_VERSION}")
 
 # METADATA ********************
