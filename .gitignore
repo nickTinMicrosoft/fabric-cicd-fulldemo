@@ -22,5 +22,8 @@ alreadyOn.png
 token_ignoreme.txt
 *ignoreme*
 
+# Local scratch runbook (superseded by the Rollback section in README.md)
+instructions.txt
+
 # Slide deck (local presentation artifact, not part of the demo code)
 *.pptx

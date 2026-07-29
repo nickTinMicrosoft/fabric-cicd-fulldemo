@@ -1,0 +1,95 @@
+name: Rollback Production
+
+# One-click rollback for the Fabric CI/CD demo.
+#
+# The client's setup is Fabric -> GitHub only (there is NO local clone), so a
+# terminal `git revert` isn't available to them, and GitHub's web UI only offers
+# a Revert button for *merged PRs* — not for the direct commits Fabric pushes.
+#
+# This workflow adds a manual "Run workflow" button (workflow_dispatch) that does
+# the whole rollback from the website:
+#   1. Reverts the chosen commit on `main` (Git stays the source of truth).
+#   2. Redeploys `main` to the Production workspace via deploy.py.
+# Result: Prod returns to its previous state and the revert is recorded in Git.
+#
+# Note on triggers: pushing the revert with the built-in GITHUB_TOKEN does NOT
+# fire deploy.yml (GitHub blocks token pushes from triggering other workflows),
+# which is why THIS workflow runs the deploy itself — no double deploy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit SHA to revert (blank = revert the most recent commit on main)."
+        required: false
+        default: ""
+      reason:
+        description: "Why are you rolling back? (recorded in the revert commit message)"
+        required: false
+        default: "manual rollback via Actions button"
+
+permissions:
+  contents: write   # required to push the revert commit back to main
+
+concurrency:
+  group: fabric-prod-deploy   # shared with deploy.yml so the two never overlap
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (full history)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0            # full history is needed to revert any commit
+
+      - name: Pick the commit to revert
+        id: pick
+        run: |
+          if [ -z "${{ inputs.sha }}" ]; then
+            target="$(git rev-parse HEAD)"
+          else
+            target="${{ inputs.sha }}"
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "Will revert commit: $target"
+
+      - name: Create the revert commit on main
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          target="${{ steps.pick.outputs.target }}"
+
+          # A merge commit has 2 parents (rev-list prints commit + 2 parents = 3
+          # tokens); it must be reverted with `-m 1`. A normal commit uses plain
+          # revert. This makes the button work for both Act 1 (direct commit) and
+          # Act 2 (squash/merge) rollbacks.
+          parents="$(git rev-list --parents -n 1 "$target" | wc -w)"
+          if [ "$parents" -ge 3 ]; then
+            git revert --no-commit -m 1 "$target"
+          else
+            git revert --no-commit "$target"
+          fi
+
+          git commit -m "Revert $target — ${{ inputs.reason }}"
+          git push origin main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Redeploy main to Production (applies the rollback)
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          PROD_WORKSPACE_ID: ${{ vars.PROD_WORKSPACE_ID }}
+        run: python deploy.py

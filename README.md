@@ -6,7 +6,7 @@ driven by **GitHub**:
 1. Change a **Notebook** in a **Dev** Fabric workspace
 2. **Commit + push** to GitHub (Fabric native Git integration)
 3. **Deploy** Git → **Production** workspace via `fabric-cicd` + **GitHub Actions**
-4. **Roll back** Production (`git revert` → redeploy) and see the old notebook return
+4. **Roll back** Production (one-click **Rollback** Action → redeploy) and see the old notebook return
 5. **"Fix"** in Dev again and redeploy the new version
 
 > **Source of truth is Git.** Prod is a *deployment target* only — it is written
@@ -27,9 +27,10 @@ driven by **GitHub**:
 
 - **Dev workspace** — Git-connected (two-way sync with GitHub).
 - **Prod workspace** — NOT git-connected; only the Action writes to it.
-- **Rollback** — `git revert` the commit, the Action redeploys, and
-  `unpublish_all_orphan_items` removes anything deleted in the revert (a *true*
-  rollback, not just an overwrite).
+- **Rollback** — a one-click **Rollback Production** Action reverts the commit on
+  `main` and redeploys; `unpublish_all_orphan_items` removes anything deleted in
+  the revert (a *true* rollback, not just an overwrite). No local clone required —
+  the whole flow lives in Fabric + the GitHub website.
 
 ---
 
@@ -43,6 +44,7 @@ fabric_cicd_fulldemo/
 ├─ parameter.yml                     # env-specific value replacement (placeholder)
 ├─ .gitignore
 ├─ .github/workflows/deploy.yml      # push-to-main + manual deploy to Prod
+├─ .github/workflows/rollback.yml    # one-click Rollback Production (revert + redeploy)
 └─ workspace/                        # Fabric Git folder (source of truth)
    └─ nb_demo.Notebook/
       ├─ notebook-content.py         # prints "VERSION 1"
@@ -144,13 +146,11 @@ runs a dry-run gate; merging a PR is a push to `main`, so it deploys.
    to `main`.
 3. **Deploy to Prod** — the push to `main` auto-triggers the `deploy` job. Show
    the logs → open `Demo-Prod` → `nb_demo` now prints `VERSION 2`.
-4. **Roll back (direct)** — revert the commit on `main`:
-   ```bash
-   git checkout main && git pull
-   git revert HEAD --no-edit
-   git push
-   ```
-   The revert push re-triggers `deploy` → Prod redeploys the prior state.
+4. **Roll back (one click)** — repo → **Actions → Rollback Production → Run
+   workflow**. Leave **sha** blank (reverts the most recent commit) and add an
+   optional **reason**. The Action reverts the commit on `main` *and* redeploys
+   Prod in one run — **no local clone or terminal needed** (the client is Fabric →
+   GitHub only).
 5. **Verify** — `Demo-Prod` → `nb_demo` shows **`VERSION 1`** again. In `Demo-Dev`
    Source control you'll see an incoming **Update** — click **Update all** to
    resync Dev.
@@ -171,9 +171,10 @@ runs a dry-run gate; merging a PR is a push to `main`, so it deploys.
    `Demo-Prod` shows **`VERSION 3`**.
 5. **Roll back the release (whole PR)** — on the **merged PR page** click
    **Revert**, which opens a revert PR; merge it. That one revert redeploys the
-   entire batch's prior state → `Demo-Prod` back to **`VERSION 2`**. *(No PR/CLI:
-   `git checkout main && git pull && git revert -m 1 <merge_sha> --no-edit && git
-   push`.)*
+   entire batch's prior state → `Demo-Prod` back to **`VERSION 2`**. *(Alternative,
+   same result: **Actions → Rollback Production → Run workflow** and paste the
+   PR's **merge commit SHA** into **sha** — the workflow auto-detects the merge
+   commit and reverts it with `-m 1`.)*
 6. **Resync Dev** — in `Demo-Dev` Source control, **Update all** to pull the
    revert back into the workspace.
 
@@ -186,17 +187,28 @@ rolls it back with **no code change** (those types are already in
 
 ## Rollback mechanics
 
-| Method | Command / action | When to use |
+The client's environment is **Fabric → GitHub only (no local clone)**, so every
+rollback path below runs from the **GitHub website** — no terminal required.
+
+| Method | How (all in the browser) | When to use |
 |---|---|---|
-| **Revert a direct commit** | `git revert <sha> && git push` | Act 1 rollback. Clean history, safe on shared repos. |
-| **Revert a whole PR (batch)** | Merged PR page → **Revert** (or `git revert -m 1 <merge_sha>`) | Act 2 rollback. Undoes an entire squashed/merged release in one step. |
-| Reset + force-push | `git reset --hard <sha> && git push --force` | Simpler diff, but rewrites history — solo repos only. |
-| Manual dispatch on old ref | Actions → Run workflow → pick a previous commit | Redeploy a known-good commit without changing `main`. |
+| **Rollback Production button** *(primary)* | **Actions → Rollback Production → Run workflow** (blank `sha` = latest commit, or paste a specific SHA) | Any rollback — **Act 1** direct commits *and* **Act 2** merge commits (auto-detected). Reverts on `main` **and** redeploys in one run. |
+| **Revert a whole PR (batch)** | Merged PR page → **Revert** → merge the revert PR | Act 2 rollback. Undoes an entire squashed/merged release in one step. |
+| Manual redeploy of an old ref | **Actions → Deploy to Fabric Production → Run workflow** on a previous commit | Redeploy a known-good commit without adding a revert to history. |
+
+> The **Rollback Production** workflow (`.github/workflows/rollback.yml`) pushes the
+> revert with the built-in `GITHUB_TOKEN`. That token push does **not** re-trigger
+> `deploy.yml` (GitHub blocks token pushes from starting other workflows), which is
+> why the rollback workflow runs the deploy itself — one button, one deploy.
+>
+> If `main` has **branch protection requiring PRs**, allow `github-actions` to
+> bypass it (or leave `main` unprotected for the demo), otherwise the revert push
+> is rejected.
 
 `deploy.py` calls `unpublish_all_orphan_items`, so items **removed** by a revert
 are also removed from Prod — a true rollback, not just an overwrite. **Squash-merging**
-each release keeps a batch = one commit, so the PR **Revert** button rolls back
-the whole release atomically.
+each release keeps a batch = one commit, so a single revert rolls back the whole
+release atomically.
 
 ---
 
