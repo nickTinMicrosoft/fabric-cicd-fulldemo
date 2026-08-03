@@ -1,23 +1,83 @@
 # parameter.yml
 #
-# Environment-specific value replacement for fabric-cicd. This is a PLACEHOLDER
-# for the notebook-only demo (no cross-workspace IDs to swap yet).
+# Environment-agnostic binding rules for fabric-cicd.
 #
-# When you add artifacts that reference workspace-bound resources (e.g. a
-# Notebook attached to a Lakehouse, or a Data Pipeline referencing a connection),
-# use find_replace to swap the Dev value for the Prod value at deploy time.
+# A reference from one item to another (notebook -> lakehouse, pipeline -> notebook,
+# pipeline -> warehouse, model -> connection) is stored as a GUID that is only valid
+# in the workspace it was authored in. Instead of hard-coding target GUIDs, resolve
+# every cross-environment reference *by name* at deploy time with dynamic variables:
 #
-# The deploy runs with environment="Prod" (see deploy.py), so only entries whose
-# replace_value has a matching "Prod:" key are applied.
+#   $workspace.$id                               -> the target (Prod) workspace's ID
+#   $items.<Type>.<Name>.$id                     -> an item I co-deploy from THIS repo,
+#                                                   resolved to its NEW id in the target
+#   $workspace.<WsName>.$items.<Type>.<Name>.$id -> an item that already lives in another
+#                                                   workspace (e.g. a shared Prod warehouse)
 #
-# Example (uncomment and fill in real GUIDs once you add a Lakehouse):
+# deploy.py runs with environment="Prod", so only entries with a "Prod:" key apply.
 #
-# find_replace:
-#   - find_value: "00000000-0000-0000-0000-000000000000"   # Dev Lakehouse ID
-#     replace_value:
-#       Prod: "11111111-1111-1111-1111-111111111111"        # Prod Lakehouse ID
-#     item_type: "Notebook"
+# CONTRACT: dynamic resolution is by display name, so item names MUST match across
+# Dev and Prod (lh_CICDDemo in Dev == lh_CICDDemo in Prod, etc.).
 #
-# See: https://microsoft.github.io/fabric-cicd/latest/how_to/parameterization/
+# Docs: https://microsoft.github.io/fabric-cicd/latest/how_to/parameterization/
 
-find_replace: []
+# =============================================================================
+# Notebook -> Lakehouse (nb_demo attached to lh_CICDDemo)
+# =============================================================================
+# nb_demo is NOT attached to a lakehouse in git yet. Once you attach lh_CICDDemo in
+# Dev and commit, Fabric writes the Dev lakehouse GUID + Dev workspace GUID into
+# notebook-content.py. Paste those two Dev GUIDs into find_value below. The
+# replace_value side is already name-based, so it needs no Prod GUID and stays
+# correct net-new and on rollback.
+#
+# Until you paste real GUIDs, these plain-string rules simply match nothing and are
+# harmless no-ops (a plain find_value that isn't found is skipped; do NOT use the
+# regex form below while the notebook is still unattached, as an unmatched regex
+# fails the deploy).
+find_replace:
+  - find_value: "PASTE_DEV_LH_CICDDEMO_LAKEHOUSE_GUID"   # Dev lh_CICDDemo lakehouse ID
+    replace_value:
+      Prod: "$items.Lakehouse.lh_CICDDemo.$id"           # -> Prod lakehouse ID (by name)
+    item_type: "Notebook"
+    item_name: "nb_demo"
+  - find_value: "PASTE_DEV_WORKSPACE_GUID"               # Dev workspace ID (on the attachment)
+    replace_value:
+      Prod: "$workspace.$id"                             # -> target (Prod) workspace ID
+    item_type: "Notebook"
+    item_name: "nb_demo"
+
+  # Alternative (enable ONLY after the notebook is attached): a regex that matches
+  # whatever Dev GUID sits in default_lakehouse, so you never hardcode it. Replace
+  # the two plain rules above with this one if you prefer name-only maintenance.
+  # - find_value: '"default_lakehouse":\s*"([0-9a-fA-F-]{36})"'
+  #   is_regex: "true"
+  #   replace_value:
+  #     Prod: "$items.Lakehouse.lh_CICDDemo.$id"
+  #   item_type: "Notebook"
+  #   item_name: "nb_demo"
+
+# =============================================================================
+# Pipeline -> Notebook (Pipeline_cicd -> nb_demo): NO rule needed
+# =============================================================================
+# Pipeline_cicd references nb_demo by its logicalId (d4ebbf0a-...) and uses
+# workspaceId "000...0" (current workspace). fabric-cicd auto-remaps logicalId
+# references to the deployed item, so this binding is handled automatically.
+
+# =============================================================================
+# Patterns for later (uncomment + adapt when you add these item types)
+# =============================================================================
+# Pipeline -> a warehouse that already lives only in Prod (keep it OUT of
+# item_type_in_scope so a revert can never delete its data), bound by name:
+#
+# key_value_replace:
+#   - find_key: $.properties.activities[?(@.name=="<activity>")].typeProperties.artifactId
+#     replace_value:
+#       Prod: "$workspace.<ProdWorkspaceName>.$items.Warehouse.<wh_name>.$id"
+#     item_type: "DataPipeline"
+#
+# Semantic model -> data connection (bind after deploy, e.g. to lh_CICDDemo's
+# SQL endpoint):
+#
+# semantic_model_binding:
+#   default:
+#     connection_id:
+#       Prod: "$workspace.<ProdWorkspaceName>.$items.Lakehouse.lh_CICDDemo.$sqlendpointid"

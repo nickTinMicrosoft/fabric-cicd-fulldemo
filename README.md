@@ -41,14 +41,14 @@ fabric_cicd_fulldemo/
 ├─ README.md                         # this runbook
 ├─ requirements.txt                  # fabric-cicd, azure-identity
 ├─ deploy.py                         # publishes workspace/ to Prod (SPN auth)
-├─ parameter.yml                     # env-specific value replacement (placeholder)
+├─ parameter.yml                     # environment-agnostic binding rules (name-based)
 ├─ .gitignore
 ├─ .github/workflows/deploy.yml      # push-to-main + manual deploy to Prod
 ├─ .github/workflows/rollback.yml    # one-click Rollback Production (revert + redeploy)
 └─ workspace/                        # Fabric Git folder (source of truth)
-   └─ nb_demo.Notebook/
-      ├─ notebook-content.py         # prints "VERSION 1"
-      └─ .platform                   # Fabric item metadata
+   ├─ nb_demo.Notebook/              # prints VERSION; attach to lh_CICDDemo to demo rebinding
+   ├─ lh_CICDDemo.Lakehouse/         # demo lakehouse (co-deployed)
+   └─ Pipeline_cicd.DataPipeline/    # runs nb_demo (referenced by logicalId -> auto-remapped)
 ```
 
 ---
@@ -181,7 +181,9 @@ runs a dry-run gate; merging a PR is a push to `main`, so it deploys.
 ### Extensibility
 Add a Data Pipeline or Lakehouse in Dev and commit — the same Action deploys and
 rolls it back with **no code change** (those types are already in
-`item_type_in_scope`).
+`item_type_in_scope`). For how their **cross-environment references** (a notebook's
+lakehouse, a pipeline's warehouse/connection) rebind by name, see
+[Environment-agnostic binding architecture](#environment-agnostic-binding-architecture).
 
 ---
 
@@ -209,6 +211,114 @@ rollback path below runs from the **GitHub website** — no terminal required.
 are also removed from Prod — a true rollback, not just an overwrite. **Squash-merging**
 each release keeps a batch = one commit, so a single revert rolls back the whole
 release atomically.
+
+---
+
+## Environment-agnostic binding architecture
+
+This is how I make **any** committed item deploy cleanly to another workspace —
+notebook, lakehouse, pipeline, semantic model — without hand-editing GUIDs per
+environment. The demo items (`nb_demo`, `lh_CICDDemo`, `Pipeline_cicd`) illustrate it.
+
+### The core principle: resolve references by *name*, at deploy time
+
+Every environment-specific problem in Fabric is really a **reference**: a pipeline
+points at a notebook, a notebook is attached to a lakehouse, a pipeline writes to a
+warehouse, a model binds to a connection. Each reference is stored as a **GUID that
+is only valid in the workspace it was authored in**. So instead of committing Prod
+GUIDs, I let `parameter.yml` re-resolve each reference from the item's **logical
+name** in the target workspace, using fabric-cicd's dynamic variables:
+
+| Variable | Resolves to |
+|---|---|
+| `$workspace.$id` | the target (e.g. Prod) workspace's ID |
+| `$items.<Type>.<Name>.$id` | an item I **co-deploy from this repo**, resolved to its **new** ID in the target |
+| `$workspace.<WsName>.$items.<Type>.<Name>.$id` | an item that **already lives** in another workspace (e.g. a shared Prod warehouse) |
+
+Because the values are names, the same rules work for one item or a hundred — I'm
+describing *binding rules*, not per-item GUIDs.
+
+### One reference taxonomy → one primitive each
+
+| Reference | Item / file | `parameter.yml` primitive | Example value |
+|---|---|---|---|
+| Notebook → lakehouse (`default_lakehouse`) | Notebook (`.py`) | `find_replace` | `$items.Lakehouse.lh_CICDDemo.$id` |
+| Pipeline → notebook / workspace | DataPipeline (JSON) | `key_value_replace` *(or auto — see below)* | `$items.Notebook.nb_demo.$id`, `$workspace.$id` |
+| Pipeline → warehouse (Prod-only) | DataPipeline (JSON) | `key_value_replace` | `$workspace.<ProdWs>.$items.Warehouse.<wh>.$id` |
+| Semantic model → connection | SemanticModel | `semantic_model_binding` | `$workspace.<ProdWs>.$items.Lakehouse.lh_CICDDemo.$sqlendpointid` |
+| Environment → spark pool | Environment (`Sparkcompute.yml`) | `spark_pool` | pool `name` mapped per env |
+
+### What already auto-resolves (no rule needed)
+
+`Pipeline_cicd` references `nb_demo` by its **logicalId** (`d4ebbf0a-…`) with
+`workspaceId` `000…0` (current workspace). fabric-cicd **auto-remaps logicalId
+references** to the deployed item, so that pipeline→notebook link needs **no**
+`parameter.yml` entry. Rules are only for references fabric-cicd can't infer — most
+notably a notebook's attached lakehouse.
+
+### The net-new edge case (why the notebook rule exists)
+
+When I deploy a **new notebook and a new lakehouse together**, both get created in
+Prod — but fabric-cicd does **not** auto-rebind the notebook's attached lakehouse.
+The Prod notebook comes up still pointing at the **Dev** lakehouse. That's expected:
+a notebook's `default_lakehouse` is an environment value I own, not something the
+tool guesses.
+
+The fix: `$items.Lakehouse.lh_CICDDemo.$id` resolves to the lakehouse's ID **in the
+target workspace after it's deployed** — the brand-new Prod lakehouse. So the
+`find_replace` rules in `parameter.yml` (swap the Dev lakehouse ID, and the Dev
+workspace ID) leave the Prod notebook attached to the **Prod** lakehouse, net-new,
+with no manual step.
+
+### Automatic vs. what I own
+
+| Step | Automatic or owned |
+|---|---|
+| New lakehouse/pipeline gets created in Prod on deploy | ✅ Automatic (it's in `item_type_in_scope`) |
+| Pipeline → notebook reference (by logicalId) | ✅ Automatic (fabric-cicd remaps it) |
+| A notebook's attached lakehouse rebinds to Prod | ⚙️ **I own the rule once** in `parameter.yml` (by name). Then automatic on every deploy **and** rollback. |
+| Dev/Prod item **names stay identical** | 🧑 Manual discipline — the naming contract that makes name resolution work. |
+| If I *don't* declare a binding | 🧑 Fully manual: open the Prod item and re-point it by hand (fine one-off, doesn't scale) |
+
+### Keep stateful Prod resources out of scope
+
+Shared, stateful items (a warehouse holding real data, a gateway connection) should
+**not** be in Git and **not** in `item_type_in_scope`. Reference them by name with
+the cross-workspace variable (`$workspace.<ProdWs>.$items.Warehouse.<wh>.$id`).
+Because they're out of scope, `unpublish_all_orphan_items` can never delete them, and
+a rollback can never touch their data — only the items I actually committed roll back.
+
+### How it behaves on rollback
+
+`parameter.yml` runs on **every** deploy, including the rollback redeploy. A revert
+changes item *definitions* back; the binding transform then re-applies the same
+name→GUID resolution. So the whole reference graph stays consistent across deploy and
+rollback, for any item type. (Just don't revert `parameter.yml` itself unless you
+intend to change the bindings.)
+
+### Turning it on for `nb_demo` → `lh_CICDDemo`
+
+1. In Dev, attach `lh_CICDDemo` to `nb_demo` and commit. Fabric writes the Dev
+   lakehouse GUID + Dev workspace GUID into `notebook-content.py`.
+2. Paste those two Dev GUIDs into the `find_value` fields in `parameter.yml` (the
+   `replace_value` side is already name-based). Or switch to the commented regex rule
+   to avoid pasting GUIDs at all.
+3. Deploy — the Prod notebook attaches to the Prod `lh_CICDDemo`, and it stays that
+   way through rollbacks.
+
+### One picture
+
+```
+Committed release (one commit):  nb_demo + lh_CICDDemo + Pipeline_cicd
+        │  pipeline -> notebook (logicalId) ─► auto-remapped by fabric-cicd (no rule)
+        │  notebook -> lakehouse ───────────► $items.Lakehouse.lh_CICDDemo.$id (by name)
+        │  refs to the target workspace ────► $workspace.$id
+        │  refs to Prod-only items ─────────► $workspace.<WsName>.$items.<Type>.<Name>.$id
+        ▼
+Target workspace (Dev → Prod, any target via the PROD_WORKSPACE_ID variable)
+   Shared/stateful items (a Prod warehouse, connections):
+      NOT in Git · NOT in scope · referenced by name only, never published/deleted
+```
 
 ---
 
